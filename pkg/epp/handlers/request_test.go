@@ -2034,7 +2034,7 @@ func TestHandleRequestHeadersRejectsWithdrawnSelectedEndpoint(t *testing.T) {
 			api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool, pod).Build()
 			ds := datastore.NewDatastore(ctx, eppdl.NewTestRuntime(t, time.Second))
 			require.NoError(t, ds.PoolSet(ctx, api, poolutil.InferencePoolToEndpointPool(pool)))
-			freshness := controller.NewDiscoveryFreshness(api, ds, client.ObjectKeyFromObject(pool), 2*time.Second)
+			freshness := controller.NewDiscoveryFreshness(api, ds, client.ObjectKeyFromObject(pool), 2*time.Second, "")
 			done := make(chan error, 1)
 			go func() { done <- freshness.Start(ctx) }()
 			defer func() { cancel(); require.NoError(t, <-done) }()

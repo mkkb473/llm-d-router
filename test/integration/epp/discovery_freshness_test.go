@@ -56,9 +56,10 @@ import (
 )
 
 type membershipFault struct {
-	mu      sync.Mutex
-	blocked bool
-	watches []io.ReadCloser
+	mu                 sync.Mutex
+	blocked            bool
+	allowSnapshotReads bool
+	watches            []io.ReadCloser
 }
 
 type membershipTransport struct {
@@ -67,17 +68,24 @@ type membershipTransport struct {
 }
 
 func (r membershipTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if !strings.Contains(req.URL.Path, "/pods") && !strings.Contains(req.URL.Path, "/inferencepools") {
+	pods := strings.HasSuffix(req.URL.Path, "/pods")
+	pool := strings.Contains(req.URL.Path, "/inferencepools/")
+	if !pods && !strings.Contains(req.URL.Path, "/inferencepools") {
 		return r.RoundTripper.RoundTrip(req)
 	}
+	query := req.URL.Query()
+	watching := query.Get("watch") == "true"
+	// The verifier GETs the named pool and LISTs Pods with the pool selector.
+	// Keep informer watches and relists interrupted while these reads recover.
+	snapshotRead := req.Method == http.MethodGet && !watching && (pool || (pods && query.Has("labelSelector")))
 	r.fault.mu.Lock()
-	blocked := r.fault.blocked
+	blocked := r.fault.blocked && !(r.fault.allowSnapshotReads && snapshotRead)
 	r.fault.mu.Unlock()
 	if blocked {
 		return nil, errors.New("test discovery interruption")
 	}
 	resp, err := r.RoundTripper.RoundTrip(req)
-	if err != nil || req.URL.Query().Get("watch") != "true" {
+	if err != nil || !watching {
 		return resp, err
 	}
 	r.fault.mu.Lock()
@@ -213,8 +221,8 @@ dataLayer:
 		}
 	}
 	_, conn := fwkepp.ExtProcServerClient(ctx, t, listener.Addr().(*net.TCPAddr).Port, eppharness.Logger(), done)
-	send := func() (extProcPb.ExternalProcessor_ProcessClient, *extProcPb.ProcessingResponse) {
-		stream, err := extProcPb.NewExternalProcessorClient(conn).Process(ctx)
+	send := func(requestCtx context.Context) (extProcPb.ExternalProcessor_ProcessClient, *extProcPb.ProcessingResponse) {
+		stream, err := extProcPb.NewExternalProcessorClient(conn).Process(requestCtx)
 		require.NoError(t, err)
 		for _, req := range fwkepp.ReqRaw(map[string]string{":path": "/v1/chat/completions", "content-type": "application/json"}, `{"model":"model","messages":[{"role":"user","content":"hello"}]}`) {
 			require.NoError(t, stream.Send(req))
@@ -237,14 +245,14 @@ dataLayer:
 			return true
 		}, time.Second, 5*time.Millisecond)
 	}
-	existing, resp := send()
+	existing, resp := send(ctx)
 	checkTarget(resp, "192.168.1.1:8000", originalPodIndex)
 	_, err = existing.Recv()
 	require.NoError(t, err)
 	pod.Labels["version"] = "v2"
 	require.NoError(t, api.Update(ctx, pod))
 	waitForVersion("v2")
-	labelStream, labelResponse := send()
+	labelStream, labelResponse := send(ctx)
 	checkTarget(labelResponse, "192.168.1.1:8000", originalPodIndex)
 	require.NoError(t, labelStream.CloseSend())
 	for _, upgrade := range []bool{false, true} {
@@ -274,7 +282,7 @@ dataLayer:
 		return checkReadiness(healthPb.HealthCheckResponse_NOT_SERVING)
 	}, 8*time.Second, 50*time.Millisecond)
 	require.Len(t, ds.PodList(datastore.AllPodsPredicate), endpointCount, "the disconnected watch retains cached membership")
-	rejected, resp := send()
+	rejected, resp := send(ctx)
 	require.Equal(t, envoyTypePb.StatusCode_ServiceUnavailable, resp.GetImmediateResponse().GetStatus().GetCode())
 	_ = rejected.CloseSend()
 	for _, upgrade := range []bool{true, false} {
@@ -306,22 +314,35 @@ dataLayer:
 	}
 	require.NoError(t, existing.CloseSend())
 	fault.mu.Lock()
-	fault.blocked = false
+	fault.allowSnapshotReads = true
 	fault.mu.Unlock()
 	require.Eventually(t, ready, 20*time.Second, 50*time.Millisecond)
-	require.Eventually(t, func() bool {
-		endpoints := ds.PodList(datastore.AllPodsPredicate)
-		if len(endpoints) != endpointCount {
-			return false
-		}
-		for _, endpoint := range endpoints {
-			if endpoint.GetMetadata().Name != "replacement" {
-				return false
+
+	recoveryCtx, cancelRecovery := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelRecovery()
+	stale, response := send(recoveryCtx)
+	require.Equal(t, envoyTypePb.StatusCode_ServiceUnavailable, response.GetImmediateResponse().GetStatus().GetCode(),
+		"fresh API reads must not let requests use a withdrawn Pod before the informer catches up")
+	require.NoError(t, stale.CloseSend())
+
+	fault.mu.Lock()
+	fault.blocked = false
+	fault.mu.Unlock()
+	retry := time.NewTicker(50 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		recovered, response := send(recoveryCtx)
+		require.NoError(t, recovered.CloseSend())
+		if rejection := response.GetImmediateResponse(); rejection != nil {
+			require.Equal(t, envoyTypePb.StatusCode_ServiceUnavailable, rejection.GetStatus().GetCode())
+			select {
+			case <-retry.C:
+				continue
+			case <-recoveryCtx.Done():
+				t.Fatalf("routing did not recover: %v", recoveryCtx.Err())
 			}
 		}
-		return true
-	}, 20*time.Second, 50*time.Millisecond, "the watch-driven datastore converges to the replacement Pod")
-	recovered, response := send()
-	checkTarget(response, "192.168.1.2:8000", replacementPodIndex)
-	require.NoError(t, recovered.CloseSend())
+		checkTarget(response, "192.168.1.2:8000", replacementPodIndex)
+		break
+	}
 }

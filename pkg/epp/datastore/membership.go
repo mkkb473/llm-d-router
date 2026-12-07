@@ -52,7 +52,7 @@ func (m MembershipDisagreement) Error() string {
 }
 
 // VerifyMembership returns authoritative metadata and reports disagreement with routing membership.
-func (ds *datastore) VerifyMembership(pool *datalayer.EndpointPool, pods []corev1.Pod) (map[types.NamespacedName]*fwkdl.EndpointMetadata, error) {
+func VerifyMembership(ds Datastore, pool *datalayer.EndpointPool, pods []corev1.Pod, startRankLabel string) (map[types.NamespacedName]*fwkdl.EndpointMetadata, error) {
 	if err := VerifyPool(ds, pool); err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (ds *datastore) VerifyMembership(pool *datalayer.EndpointPool, pods []corev
 		if pod.Namespace != pool.Namespace || !podutil.IsPodReady(pod) || !pool.Selector.Matches(labels.Set(pod.Labels)) {
 			continue
 		}
-		endpoints, err := ds.podEndpointMetadata(pod, pool)
+		endpoints, err := podEndpointMetadata(pod, pool, startRankLabel)
 		if err != nil {
 			continue
 		}

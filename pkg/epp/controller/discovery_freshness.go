@@ -52,6 +52,7 @@ type DiscoveryFreshness struct {
 	datastore              datastore.Datastore
 	pool                   types.NamespacedName
 	threshold              time.Duration
+	startRankLabel         string
 	clock                  clock.Clock
 	validated              atomic.Pointer[validatedMembership]
 	previousDisagreement   datastore.MembershipDisagreement
@@ -71,8 +72,11 @@ var _ fwkplugin.ReadinessChecker = (*DiscoveryFreshness)(nil)
 var _ fwkrh.Admitter = (*DiscoveryFreshness)(nil)
 
 // NewDiscoveryFreshness requires an uncached reader and a positive threshold.
-func NewDiscoveryFreshness(reader client.Reader, ds datastore.Datastore, pool types.NamespacedName, threshold time.Duration) *DiscoveryFreshness {
-	return &DiscoveryFreshness{reader: reader, datastore: ds, pool: pool, threshold: threshold, clock: clock.RealClock{}, refreshLimiter: rate.NewLimiter(rate.Every(100*time.Millisecond), 1)}
+func NewDiscoveryFreshness(reader client.Reader, ds datastore.Datastore, pool types.NamespacedName, threshold time.Duration, startRankLabel string) *DiscoveryFreshness {
+	return &DiscoveryFreshness{
+		reader: reader, datastore: ds, pool: pool, threshold: threshold,
+		startRankLabel: startRankLabel, clock: clock.RealClock{}, refreshLimiter: rate.NewLimiter(rate.Every(100*time.Millisecond), 1),
+	}
 }
 
 func (*DiscoveryFreshness) TypedName() fwkplugin.TypedName {
@@ -152,7 +156,7 @@ func (d *DiscoveryFreshness) refresh(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	endpoints, err := d.datastore.VerifyMembership(endpointPool, pods.Items)
+	endpoints, err := datastore.VerifyMembership(d.datastore, endpointPool, pods.Items, d.startRankLabel)
 	if endpoints == nil {
 		d.validated.Store(nil)
 		return err

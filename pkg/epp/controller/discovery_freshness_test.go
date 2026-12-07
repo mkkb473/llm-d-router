@@ -80,7 +80,7 @@ func TestDiscoveryFreshnessExpiresWhenMembershipReadsFail(t *testing.T) {
 					return c.List(ctx, list, opts...)
 				},
 			})
-			d := NewDiscoveryFreshness(reader, ds, types.NamespacedName{Namespace: pool.Namespace, Name: pool.Name}, 10*time.Second)
+			d := NewDiscoveryFreshness(reader, ds, types.NamespacedName{Namespace: pool.Namespace, Name: pool.Name}, 10*time.Second, "")
 			d.clock = clock
 			require.Error(t, d.CheckReady())
 			require.NoError(t, d.refresh(ctx))
@@ -135,7 +135,7 @@ func TestDiscoveryFreshnessInvalidatesKnownMembershipChanges(t *testing.T) {
 			api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool, pod).WithStatusSubresource(pod).Build()
 			ds := datastore.NewDatastore(ctx, datalayer.NewTestRuntime(t, time.Second))
 			require.NoError(t, ds.PoolSet(ctx, api, poolutil.InferencePoolToEndpointPool(pool)))
-			d := NewDiscoveryFreshness(api, ds, client.ObjectKeyFromObject(pool), time.Minute)
+			d := NewDiscoveryFreshness(api, ds, client.ObjectKeyFromObject(pool), time.Minute, "")
 			require.NoError(t, d.refresh(ctx))
 			require.NoError(t, d.CheckReady())
 			if strings.HasSuffix(change, "list-failure") {
@@ -200,7 +200,7 @@ func TestDiscoveryFreshnessLoopKeepsDelayedSuccessfulReadsReady(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	d := NewDiscoveryFreshness(reader, ds, client.ObjectKeyFromObject(pool), 10*time.Second)
+	d := NewDiscoveryFreshness(reader, ds, client.ObjectKeyFromObject(pool), 10*time.Second, "")
 	clock := clocktesting.NewFakeClock(time.Now())
 	d.clock = clock
 	done := make(chan error, 1)
@@ -241,7 +241,7 @@ func TestDiscoveryFreshnessSamplesMembershipBeforeWatchCatchesUp(t *testing.T) {
 	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool, pod).Build()
 	ds := datastore.NewDatastore(ctx, datalayer.NewTestRuntime(t, time.Second))
 	require.NoError(t, ds.PoolSet(ctx, api, poolutil.InferencePoolToEndpointPool(pool)))
-	d := NewDiscoveryFreshness(api, ds, client.ObjectKeyFromObject(pool), time.Minute)
+	d := NewDiscoveryFreshness(api, ds, client.ObjectKeyFromObject(pool), time.Minute, "")
 	require.NoError(t, d.refresh(ctx))
 	added := pod.DeepCopy()
 	added.Name = "added"
@@ -336,7 +336,7 @@ func newLabelRefreshFixture(t *testing.T, hooks interceptor.Funcs) *labelRefresh
 	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool, pod).Build()
 	store := datastore.NewDatastore(ctx, datalayer.NewTestRuntime(t, time.Second))
 	require.NoError(t, store.PoolSet(ctx, api, poolutil.InferencePoolToEndpointPool(pool)))
-	checker := NewDiscoveryFreshness(interceptor.NewClient(api, hooks), store, client.ObjectKeyFromObject(pool), 30*time.Second)
+	checker := NewDiscoveryFreshness(interceptor.NewClient(api, hooks), store, client.ObjectKeyFromObject(pool), 30*time.Second, "")
 	done := make(chan error, 1)
 	go func() { done <- checker.Start(ctx) }()
 	var stopped sync.Once

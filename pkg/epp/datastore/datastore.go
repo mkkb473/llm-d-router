@@ -107,8 +107,6 @@ type Datastore interface {
 
 	// PodList lists pods matching the given predicate.
 	PodList(predicate func(fwkdl.Endpoint) bool) []fwkdl.Endpoint
-	// VerifyMembership compares sampled Kubernetes Pods with the routing datastore.
-	VerifyMembership(pool *datalayer.EndpointPool, pods []corev1.Pod) (map[types.NamespacedName]*fwkdl.EndpointMetadata, error)
 	// PodUpdateOrAddIfNotExist stores or updates the endpoints for the given pod. It returns an
 	// error when an endpoint registration was dropped (see upsertEndpoint); the pod is then not
 	// tracked by the datastore and the caller must retry (e.g. by requeuing the reconcile).
@@ -186,20 +184,20 @@ func (ds *datastore) WithDataParallelStartRankLabel(label string) Datastore {
 
 // dataParallelStartRank returns the global data-parallel rank of the pod's first rank
 // endpoint, for a pod serving ranksPerPort ranks.
-func (ds *datastore) dataParallelStartRank(pod *corev1.Pod, ranksPerPort int) (int, error) {
-	if ds.startRankLabel == "" {
+func dataParallelStartRank(pod *corev1.Pod, ranksPerPort int, startRankLabel string) (int, error) {
+	if startRankLabel == "" {
 		return 0, nil
 	}
-	value, ok := pod.GetLabels()[ds.startRankLabel]
+	value, ok := pod.GetLabels()[startRankLabel]
 	if !ok {
-		return 0, fmt.Errorf("pod has no %q label", ds.startRankLabel)
+		return 0, fmt.Errorf("pod has no %q label", startRankLabel)
 	}
 	index, err := strconv.Atoi(value)
 	if err != nil || index < 0 {
-		return 0, fmt.Errorf("pod label %q is %q, not a non-negative integer", ds.startRankLabel, value)
+		return 0, fmt.Errorf("pod label %q is %q, not a non-negative integer", startRankLabel, value)
 	}
 	if ranksPerPort > 0 && index > (math.MaxInt-(ranksPerPort-1))/ranksPerPort {
-		return 0, fmt.Errorf("pod label %q is %q, which overflows int with %d ranks per port", ds.startRankLabel, value, ranksPerPort)
+		return 0, fmt.Errorf("pod label %q is %q, which overflows int with %d ranks per port", startRankLabel, value, ranksPerPort)
 	}
 	return index * ranksPerPort, nil
 }
@@ -396,13 +394,13 @@ func (ds *datastore) PodUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.P
 	return ds.podUpdateOrAddIfNotExist(ctx, pod, pool)
 }
 
-func (ds *datastore) podEndpointMetadata(pod *corev1.Pod, pool *datalayer.EndpointPool) ([]*fwkdl.EndpointMetadata, error) {
+func podEndpointMetadata(pod *corev1.Pod, pool *datalayer.EndpointPool, startRankLabel string) ([]*fwkdl.EndpointMetadata, error) {
 	labels := make(map[string]string, len(pod.GetLabels()))
 	maps.Copy(labels, pod.GetLabels())
 
 	pods := []*fwkdl.EndpointMetadata{}
 	activePorts := extractActivePorts(pod, pool.TargetPorts)
-	ranksPerPort, startRank, err := ds.podRanks(pod, pool)
+	ranksPerPort, startRank, err := podRanks(pod, pool, startRankLabel)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +435,7 @@ func (ds *datastore) podUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.P
 		return nil
 	}
 
-	pods, err := ds.podEndpointMetadata(pod, pool)
+	pods, err := podEndpointMetadata(pod, pool, ds.startRankLabel)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Pod will not receive traffic", "pod", pod.Name, "namespace", pod.Namespace)
 	}
@@ -568,7 +566,7 @@ func (ds *datastore) podResyncAll(ctx context.Context, reader client.Reader) err
 			continue
 		}
 		// Calculate expected endpoint names based on current targetPorts.
-		ranksPerPort, _, err := ds.podRanks(&pod, ds.pool)
+		ranksPerPort, _, err := podRanks(&pod, ds.pool, ds.startRankLabel)
 		if err != nil {
 			ranksPerPort = 1
 		}
@@ -623,7 +621,7 @@ func extractActivePorts(pod *corev1.Pod, targetPorts []int) sets.Set[int] {
 // podRanks returns the number of data-parallel ranks the pod serves behind its target port,
 // from dataParallelSizeLocalAnnotation, and the global data-parallel rank of its first rank.
 // A pod without the annotation has one rank starting at 0.
-func (ds *datastore) podRanks(pod *corev1.Pod, pool *datalayer.EndpointPool) (ranksPerPort, startRank int, err error) {
+func podRanks(pod *corev1.Pod, pool *datalayer.EndpointPool, startRankLabel string) (ranksPerPort, startRank int, err error) {
 	value, ok := pod.GetAnnotations()[dataParallelSizeLocalAnnotation]
 	if !ok {
 		return 1, 0, nil
@@ -640,7 +638,7 @@ func (ds *datastore) podRanks(pod *corev1.Pod, pool *datalayer.EndpointPool) (ra
 	if n == 1 {
 		return 1, 0, nil
 	}
-	startRank, err = ds.dataParallelStartRank(pod, n)
+	startRank, err = dataParallelStartRank(pod, n, startRankLabel)
 	return n, startRank, err
 }
 

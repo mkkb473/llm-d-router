@@ -608,7 +608,7 @@ func (r *Runner) setup(ctx, servingCtx context.Context, cfg *rest.Config, opts *
 	endpointCandidates, admissionController, priorityBandControlPlane, requestEvictor := r.initAdmissionControl(servingCtx, opts, eppConfig, endpointCandidates, gknn.NamespacedName.String())
 	var discoveryFreshness *controller.DiscoveryFreshness
 	if opts.DiscoveryStalenessThreshold > 0 {
-		discoveryFreshness = controller.NewDiscoveryFreshness(mgr.GetAPIReader(), ds, gknn.NamespacedName, opts.DiscoveryStalenessThreshold)
+		discoveryFreshness = controller.NewDiscoveryFreshness(mgr.GetAPIReader(), ds, gknn.NamespacedName, opts.DiscoveryStalenessThreshold, opts.DataParallelStartRankLabel)
 		if err := mgr.Add(discoveryFreshness); err != nil {
 			return nil, nil, fmt.Errorf("failed to register discovery freshness verification: %w", err)
 		}
@@ -1153,6 +1153,13 @@ func validateKubernetesDiscoveryFlags(opts *runserver.Options) error {
 	return nil
 }
 
+func validateFileDiscoveryFlags(opts *runserver.Options) error {
+	if opts.DiscoveryStalenessThreshold > 0 {
+		return errors.New("discovery-staleness-threshold requires Kubernetes InferencePool discovery")
+	}
+	return nil
+}
+
 func extractGKNN(poolName, poolGroup, poolNamespace string, endpointSelector labels.Selector) (*common.GKNN, error) {
 	if poolName != "" {
 		resolvedPoolNamespace := resolvePoolNamespace(poolNamespace)
@@ -1398,10 +1405,12 @@ func (r *Runner) validateConfig(ctx context.Context, opts *runserver.Options, ra
 
 	dl := rawConfig.DataLayer
 	fileDiscovery := dl != nil && dl.Discovery != nil && dl.Discovery.Endpoints != nil
-	if !fileDiscovery {
-		if err := validateKubernetesDiscoveryFlags(opts); err != nil {
+	if fileDiscovery {
+		if err := validateFileDiscoveryFlags(opts); err != nil {
 			return err
 		}
+	} else if err := validateKubernetesDiscoveryFlags(opts); err != nil {
+		return err
 	}
 
 	pool := datalayer.NewEndpointPool(resolvePoolNamespace(opts.PoolNamespace), "epp")
@@ -1437,8 +1446,8 @@ func (r *Runner) validateConfig(ctx context.Context, opts *runserver.Options, ra
 // SIGTERM starts GracefulStop immediately, without a DrainTimeout window or
 // readiness draining. Only already-open streams finish.
 func (r *Runner) runWithFileDiscovery(ctx context.Context, opts *runserver.Options, rawConfig *configapiv1.EndpointPickerConfig) error {
-	if opts.DiscoveryStalenessThreshold > 0 {
-		return errors.New("discovery-staleness-threshold requires Kubernetes InferencePool discovery")
+	if err := validateFileDiscoveryFlags(opts); err != nil {
+		return err
 	}
 	r.servingCtx, r.cancelServing = context.WithCancel(context.WithoutCancel(ctx))
 	defer r.cancelServing()

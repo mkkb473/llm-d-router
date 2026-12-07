@@ -73,14 +73,14 @@ func TestVerifyMembershipWaitsForWithdrawnEndpointRemoval(t *testing.T) {
 		Labels(map[string]string{"app": "model"}).ReadyCondition().ObjRef()
 	ds := NewDatastore(t.Context(), &mockEndpointFactory{}).WithEndpointPool(pool)
 	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), pod))
-	_, err := ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	_, err := VerifyMembership(ds, pool, []corev1.Pod{*pod}, "")
 	require.NoError(t, err)
 
 	// API recovery cannot validate an endpoint still retained by the routing store.
-	_, err = ds.VerifyMembership(pool, nil)
+	_, err = VerifyMembership(ds, pool, nil, "")
 	require.Error(t, err)
 	ds.PodDelete(pod.Name)
-	_, err = ds.VerifyMembership(pool, nil)
+	_, err = VerifyMembership(ds, pool, nil, "")
 	require.NoError(t, err)
 }
 
@@ -2100,7 +2100,7 @@ func TestVerifyMembershipReportsEveryDisagreeingEndpoint(t *testing.T) {
 	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), changed))
 	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), withdrawn))
 	changed.Labels["version"] = "v2"
-	sampled, err := ds.VerifyMembership(pool, []corev1.Pod{*changed, *added})
+	sampled, err := VerifyMembership(ds, pool, []corev1.Pod{*changed, *added}, "")
 	require.Len(t, sampled, 2)
 	var mismatches MembershipDisagreement
 	require.ErrorAs(t, err, &mismatches)
@@ -2125,7 +2125,7 @@ func TestVerifyMembershipUsesGlobalDataParallelRanks(t *testing.T) {
 		WithEndpointPool(pool).WithDataParallelStartRankLabel(podIndexLabel)
 	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), pod))
 
-	sampled, err := ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	sampled, err := VerifyMembership(ds, pool, []corev1.Pod{*pod}, podIndexLabel)
 	require.NoError(t, err)
 	require.Len(t, sampled, 2)
 	for localRank := range 2 {
@@ -2136,7 +2136,7 @@ func TestVerifyMembershipUsesGlobalDataParallelRanks(t *testing.T) {
 	}
 
 	pod.Labels[podIndexLabel] = "3"
-	sampled, err = ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	sampled, err = VerifyMembership(ds, pool, []corev1.Pod{*pod}, podIndexLabel)
 	var mismatches MembershipDisagreement
 	require.ErrorAs(t, err, &mismatches)
 	require.Len(t, sampled, 2)
@@ -2148,7 +2148,7 @@ func TestVerifyMembershipUsesGlobalDataParallelRanks(t *testing.T) {
 	}
 
 	delete(pod.Labels, podIndexLabel)
-	sampled, err = ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	sampled, err = VerifyMembership(ds, pool, []corev1.Pod{*pod}, podIndexLabel)
 	require.ErrorAs(t, err, &mismatches)
 	assert.Len(t, mismatches, 2)
 	assert.Empty(t, sampled)

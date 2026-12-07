@@ -4875,7 +4875,7 @@ func TestHandleRequestRejectsWithdrawnCandidateAfterDiscoveryRenewal(t *testing.
 	pool := &v1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "test-pool", Namespace: "default"}, Spec: v1.InferencePoolSpec{TargetPorts: []v1.Port{{Number: 8000}}, Selector: v1.LabelSelector{MatchLabels: map[v1.LabelKey]v1.LabelValue{"app": "inference"}}}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod1", Namespace: "default", Labels: map[string]string{"app": "inference"}}, Status: corev1.PodStatus{PodIP: "192.168.1.100", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
 	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool, pod).Build()
-	freshness := controller.NewDiscoveryFreshness(api, ds, types.NamespacedName{Name: pool.Name, Namespace: pool.Namespace}, 2*time.Second)
+	freshness := controller.NewDiscoveryFreshness(api, ds, types.NamespacedName{Name: pool.Name, Namespace: pool.Namespace}, 2*time.Second, "")
 	done := make(chan error, 1)
 	go func() { done <- freshness.Start(ctx) }()
 	defer func() { cancel(); require.NoError(t, <-done) }()
@@ -4914,7 +4914,7 @@ func TestHandleRequestKeepsValidatedCandidatesDuringScaleUp(t *testing.T) {
 	pool := &v1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "test-pool", Namespace: "default"}, Spec: v1.InferencePoolSpec{TargetPorts: []v1.Port{{Number: 8000}}, Selector: v1.LabelSelector{MatchLabels: map[v1.LabelKey]v1.LabelValue{"app": "inference"}}}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod1", Namespace: "default", Labels: map[string]string{"app": "inference"}}, Status: corev1.PodStatus{PodIP: "192.168.1.100", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
 	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool, pod).Build()
-	freshness := controller.NewDiscoveryFreshness(api, ds, types.NamespacedName{Name: pool.Name, Namespace: pool.Namespace}, time.Minute)
+	freshness := controller.NewDiscoveryFreshness(api, ds, types.NamespacedName{Name: pool.Name, Namespace: pool.Namespace}, time.Minute, "")
 	done := make(chan error, 1)
 	go func() { done <- freshness.Start(ctx) }()
 	defer func() { cancel(); require.NoError(t, <-done) }()

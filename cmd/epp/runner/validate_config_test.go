@@ -51,28 +51,32 @@ schedulingProfiles:
     weight: 2
 `
 
-func TestValidateConfig(t *testing.T) {
-	// k8s-peer-discovery rejects a namespace that differs from NAMESPACE.
-	t.Setenv("NAMESPACE", "")
-	require.NoError(t, os.Unsetenv("NAMESPACE"))
-
+func fileDiscoveryValidationConfig(t *testing.T) string {
+	t.Helper()
 	endpointsFile := filepath.Join(t.TempDir(), "endpoints.yaml")
 	require.NoError(t, os.WriteFile(endpointsFile, []byte(`endpoints:
 - name: e0
   address: 127.0.0.1
   port: "8000"
 `), 0o600))
-
-	invalidObjectivesFile := filepath.Join(t.TempDir(), "objectives.yaml")
-	require.NoError(t, os.WriteFile(invalidObjectivesFile, []byte("objectives:\n- priority: 10\n"), 0o600))
-
-	fileDiscoveryConfig := editBase(t, "plugins:\n- type: approx-prefix-cache-producer",
+	return editBase(t, "plugins:\n- type: approx-prefix-cache-producer",
 		"plugins:\n- name: file-disc\n  type: file-discovery\n  parameters:\n    path: "+endpointsFile+
 			"\n- type: approx-prefix-cache-producer") + `dataLayer:
   discovery:
     endpoints:
       pluginRef: file-disc
 `
+}
+
+func TestValidateConfig(t *testing.T) {
+	// k8s-peer-discovery rejects a namespace that differs from NAMESPACE.
+	t.Setenv("NAMESPACE", "")
+	require.NoError(t, os.Unsetenv("NAMESPACE"))
+
+	fileDiscoveryConfig := fileDiscoveryValidationConfig(t)
+
+	invalidObjectivesFile := filepath.Join(t.TempDir(), "objectives.yaml")
+	require.NoError(t, os.WriteFile(invalidObjectivesFile, []byte("objectives:\n- priority: 10\n"), 0o600))
 
 	peersConfig := func(ref string) string {
 		return editBase(t, "plugins:\n- type: approx-prefix-cache-producer",
@@ -196,6 +200,17 @@ func TestRunValidateConfig(t *testing.T) {
 			name:       "valid config",
 			configText: validateConfigBase,
 			args:       []string{"--pool-name=epp"},
+		},
+		{
+			name:       "file_discovery_with_freshness_disabled",
+			configText: fileDiscoveryValidationConfig(t),
+			args:       []string{"--discovery-staleness-threshold=0s"},
+		},
+		{
+			name:       "file_discovery_with_positive_freshness_threshold",
+			configText: fileDiscoveryValidationConfig(t),
+			args:       []string{"--discovery-staleness-threshold=2s"},
+			wantErr:    "discovery-staleness-threshold requires Kubernetes InferencePool discovery",
 		},
 		{
 			name:       "invalid config",
