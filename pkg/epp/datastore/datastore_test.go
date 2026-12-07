@@ -64,6 +64,26 @@ var endpointPoolCmpOpts = []cmp.Option{
 	}),
 }
 
+func TestVerifyMembershipWaitsForWithdrawnEndpointRemoval(t *testing.T) {
+	pool := &datalayer.EndpointPool{
+		Name: "pool", Namespace: "default", TargetPorts: []int{8000},
+		Selector: labels.SelectorFromSet(labels.Set{"app": "model"}),
+	}
+	pod := fwkk8s.MakePod("model").Namespace("default").
+		Labels(map[string]string{"app": "model"}).ReadyCondition().ObjRef()
+	ds := NewDatastore(t.Context(), &mockEndpointFactory{}).WithEndpointPool(pool)
+	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), pod))
+	_, err := ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	require.NoError(t, err)
+
+	// API recovery cannot validate an endpoint still retained by the routing store.
+	_, err = ds.VerifyMembership(pool, nil)
+	require.Error(t, err)
+	ds.PodDelete(pod.Name)
+	_, err = ds.VerifyMembership(pool, nil)
+	require.NoError(t, err)
+}
+
 // mockEndpointFactory is a minimal EndpointFactory for EndpointUpsert/Delete tests.
 // When returnNil is true, NewEndpoint returns nil (simulating a duplicate-start race).
 type mockEndpointFactory struct {
@@ -2068,4 +2088,68 @@ func TestDiscoveryNotifier_WorksAlongsideDirectUpsert(t *testing.T) {
 	eps := ds.PodList(AllPodsPredicate)
 	assert.Len(t, eps, 1)
 	assert.Equal(t, "10.0.0.1", eps[0].GetMetadata().Address)
+}
+
+func TestVerifyMembershipReportsEveryDisagreeingEndpoint(t *testing.T) {
+	pool := &datalayer.EndpointPool{Name: "pool", Namespace: "default", TargetPorts: []int{8000}, Selector: labels.SelectorFromSet(labels.Set{"app": "model"})}
+	makePod := func(name string) *corev1.Pod {
+		return fwkk8s.MakePod(name).Namespace("default").Labels(map[string]string{"app": "model"}).ReadyCondition().ObjRef()
+	}
+	changed, withdrawn, added := makePod("changed"), makePod("withdrawn"), makePod("added")
+	ds := NewDatastore(t.Context(), &mockEndpointFactory{}).WithEndpointPool(pool)
+	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), changed))
+	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), withdrawn))
+	changed.Labels["version"] = "v2"
+	sampled, err := ds.VerifyMembership(pool, []corev1.Pod{*changed, *added})
+	require.Len(t, sampled, 2)
+	var mismatches MembershipDisagreement
+	require.ErrorAs(t, err, &mismatches)
+	require.Equal(t, MembershipDisagreement{
+		createEndpointNamespacedName(changed, 0):   "metadata differs",
+		createEndpointNamespacedName(withdrawn, 0): "absent from API sample",
+		createEndpointNamespacedName(added, 0):     "absent from datastore",
+	}, mismatches)
+}
+
+func TestVerifyMembershipUsesGlobalDataParallelRanks(t *testing.T) {
+	const podIndexLabel = "example.com/pod-index"
+	pool := &datalayer.EndpointPool{
+		Name: "pool", Namespace: "default", TargetPorts: []int{8000},
+		Selector: labels.SelectorFromSet(labels.Set{"app": "model"}),
+	}
+	pod := fwkk8s.MakePod("ranked").Namespace(pool.Namespace).
+		Labels(map[string]string{"app": "model", podIndexLabel: "2"}).
+		ReadyCondition().ObjRef()
+	pod.Annotations = map[string]string{dataParallelSizeLocalAnnotation: "2"}
+	ds := NewDatastore(t.Context(), &mockEndpointFactory{}).
+		WithEndpointPool(pool).WithDataParallelStartRankLabel(podIndexLabel)
+	require.NoError(t, ds.PodUpdateOrAddIfNotExist(t.Context(), pod))
+
+	sampled, err := ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	require.NoError(t, err)
+	require.Len(t, sampled, 2)
+	for localRank := range 2 {
+		endpoint := sampled[createEndpointNamespacedName(pod, localRank)]
+		require.NotNil(t, endpoint)
+		assert.Equal(t, 4+localRank, endpoint.RankIndex)
+		assert.True(t, endpoint.RankByHeader)
+	}
+
+	pod.Labels[podIndexLabel] = "3"
+	sampled, err = ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	var mismatches MembershipDisagreement
+	require.ErrorAs(t, err, &mismatches)
+	require.Len(t, sampled, 2)
+	for localRank := range 2 {
+		id := createEndpointNamespacedName(pod, localRank)
+		require.Contains(t, mismatches, id)
+		require.NotNil(t, sampled[id])
+		assert.Equal(t, 6+localRank, sampled[id].RankIndex)
+	}
+
+	delete(pod.Labels, podIndexLabel)
+	sampled, err = ds.VerifyMembership(pool, []corev1.Pod{*pod})
+	require.ErrorAs(t, err, &mismatches)
+	assert.Len(t, mismatches, 2)
+	assert.Empty(t, sampled)
 }

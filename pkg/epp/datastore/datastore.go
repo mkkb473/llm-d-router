@@ -107,6 +107,8 @@ type Datastore interface {
 
 	// PodList lists pods matching the given predicate.
 	PodList(predicate func(fwkdl.Endpoint) bool) []fwkdl.Endpoint
+	// VerifyMembership compares sampled Kubernetes Pods with the routing datastore.
+	VerifyMembership(pool *datalayer.EndpointPool, pods []corev1.Pod) (map[types.NamespacedName]*fwkdl.EndpointMetadata, error)
 	// PodUpdateOrAddIfNotExist stores or updates the endpoints for the given pod. It returns an
 	// error when an endpoint registration was dropped (see upsertEndpoint); the pod is then not
 	// tracked by the datastore and the caller must retry (e.g. by requeuing the reconcile).
@@ -394,15 +396,7 @@ func (ds *datastore) PodUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.P
 	return ds.podUpdateOrAddIfNotExist(ctx, pod, pool)
 }
 
-// podUpdateOrAddIfNotExist is the lock-free inner implementation.
-// Callers must ensure pool is a non-nil consistent snapshot (either read under lock
-// or already held, as in podResyncAll which runs under ds.mu.Lock via PoolSet).
-// It returns a joined error covering every endpoint of the pod whose registration was dropped.
-func (ds *datastore) podUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.Pod, pool *datalayer.EndpointPool) error {
-	if pool == nil {
-		return nil
-	}
-
+func (ds *datastore) podEndpointMetadata(pod *corev1.Pod, pool *datalayer.EndpointPool) ([]*fwkdl.EndpointMetadata, error) {
 	labels := make(map[string]string, len(pod.GetLabels()))
 	maps.Copy(labels, pod.GetLabels())
 
@@ -410,9 +404,7 @@ func (ds *datastore) podUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.P
 	activePorts := extractActivePorts(pod, pool.TargetPorts)
 	ranksPerPort, startRank, err := ds.podRanks(pod, pool)
 	if err != nil {
-		// The pod's ranks cannot be addressed; drop all of its endpoints.
-		log.FromContext(ctx).Error(err, "Pod will not receive traffic", "pod", pod.Name, "namespace", pod.Namespace)
-		activePorts = sets.New[int]()
+		return nil, err
 	}
 	for portIdx, port := range pool.TargetPorts {
 		if !activePorts.Has(port) {
@@ -432,6 +424,22 @@ func (ds *datastore) podUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.P
 			meta.RankByHeader = ranksPerPort > 1
 			pods = append(pods, meta)
 		}
+	}
+	return pods, nil
+}
+
+// podUpdateOrAddIfNotExist is the lock-free inner implementation.
+// Callers must ensure pool is a non-nil consistent snapshot (either read under lock
+// or already held, as in podResyncAll which runs under ds.mu.Lock via PoolSet).
+// It returns a joined error covering every endpoint of the pod whose registration was dropped.
+func (ds *datastore) podUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.Pod, pool *datalayer.EndpointPool) error {
+	if pool == nil {
+		return nil
+	}
+
+	pods, err := ds.podEndpointMetadata(pod, pool)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "Pod will not receive traffic", "pod", pod.Name, "namespace", pod.Namespace)
 	}
 
 	if len(pods) == 0 {
